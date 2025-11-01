@@ -1,0 +1,1553 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RafaLash App</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+    
+    <script src="https://unpkg.com/lucide@0.379.0/dist/umd/lucide.js"></script>
+
+    <script type="module">
+        // Importar os módulos necessários do Firebase
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+        import { 
+            getFirestore, 
+            collection, 
+            doc, 
+            addDoc, 
+            setDoc, 
+            getDoc,
+            updateDoc, 
+            deleteDoc, 
+            onSnapshot, 
+            query, 
+            where,
+            orderBy,
+            getDocs,
+            writeBatch
+        } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+        
+        // O Firebase Storage FOI REMOVIDO para funcionar no plano Spark
+
+        // --- Variáveis Globais do Firebase ---
+        let db, auth;
+        let userId = null;
+        
+        // --- Constantes de Coleção ---
+        const USERS_COLLECTION = 'users';
+        const CLIENTS_COLLECTION = 'clients';
+        const APPOINTMENTS_COLLECTION = 'appointments';
+        const TRANSACTIONS_COLLECTION = 'transactions';
+        const STOCK_COLLECTION = 'stock';
+        const HISTORY_SUBCOLLECTION = 'history';
+        const ANAMNESE_SUBCOLLECTION = 'anamnese';
+
+        // --- Configuração do Firebase ---
+        // A SUA CONFIGURAÇÃO JÁ ESTÁ COLADA AQUI!
+        const firebaseConfig = {
+          apiKey: "AIzaSyB-LHblR07wyNgGFoJ_Ag9akAgXKpnd1Z8",
+          authDomain: "rafalash-75f6f.firebaseapp.com",
+          projectId: "rafalash-75f6f",
+          storageBucket: "rafalash-75f6f.appspot.com",
+          messagingSenderId: "462976810077",
+          appId: "1:462976810077:web:74662b2c3a48a88b0821b4"
+        };
+        // -----------------------------------------------------------------
+
+        // --- Inicialização e Autenticação ---
+        try {
+            const app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+            
+            console.log("Firebase inicializado. A aguardar autenticação...");
+            initializeAuth();
+        } catch (e) {
+            console.error("Erro fatal ao inicializar o Firebase: ", e);
+            showFatalError(e.message, "Verifique sua 'firebaseConfig' e a conexão com a internet.");
+        }
+
+        function initializeAuth() {
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    console.log("Utilizador autenticado:", user.uid);
+                    userId = user.uid;
+                    document.getElementById('loading-overlay').classList.add('hidden');
+                    initializeAppListeners();
+                } else {
+                    console.log("Nenhum utilizador. A tentar login anónimo...");
+                    signInAnonymously(auth).catch((error) => {
+                        console.error("Erro no login anónimo:", error);
+                        showFatalError(error.message, "Não foi possível autenticar. Verifique se o 'Login Anônimo' está ativado no Firebase Auth.");
+                    });
+                }
+            });
+        }
+        
+        function initializeAppListeners() {
+            lucide.createIcons();
+            
+            setupNavigation();
+            setupAgendaListeners();
+            setupClientListeners();
+            setupFinanceListeners();
+            setupStockListeners();
+            setupModals();
+            setupSearchListeners();
+            setupAnamnese();
+            
+            const today = new Date().toISOString().split('T')[0];
+            document.getElementById('agenda-date').value = today;
+            document.getElementById('finance-month').value = today.substring(0, 7);
+            
+            listenToAppointments(today);
+            listenToClients();
+            listenToTransactions(today.substring(0, 7));
+            listenToStock();
+            
+            console.log("RafaLash App (Versão Spark) iniciado.");
+        }
+
+        // --- Ecrã de Erro Fatal ---
+        function showFatalError(errorMsg, userMsg) {
+            const loadingOverlay = document.getElementById('loading-overlay');
+            loadingOverlay.innerHTML = `
+                <div class="text-center">
+                    <i data-lucide="alert-triangle" class="w-16 h-16 text-red-500 mx-auto"></i>
+                    <h2 class="text-2xl font-bold mt-4 text-white">Erro Fatal</h2>
+                    <p class="text-red-300 mt-2">${errorMsg}</p>
+                    <p class="text-gray-400 mt-4 max-w-md">${userMsg}</p>
+                </div>
+            `;
+            loadingOverlay.classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        // --- Funções de Modal Genéricas ---
+        function setupModals() {
+            document.querySelectorAll('.modal').forEach(modal => {
+                modal.addEventListener('click', (e) => {
+                    if (e.target === modal) {
+                        closeModal(modal.id);
+                    }
+                });
+            });
+        }
+
+        function openModal(modalId) {
+            const modal = document.getElementById(modalId);
+            if(modal) {
+                modal.classList.remove('opacity-0', 'pointer-events-none');
+                modal.querySelector('.modal-content').classList.remove('scale-95');
+            }
+        }
+
+        function closeModal(modalId) {
+            const modal = document.getElementById(modalId);
+            if(modal) {
+                modal.classList.add('opacity-0', 'pointer-events-none');
+                modal.querySelector('.modal-content').classList.add('scale-95');
+            }
+        }
+        
+        // --- Funções de Utilidade (Data, Moeda) ---
+        function formatDateForDisplay(dateString) {
+            if (!dateString) return 'Data Inválida';
+            try {
+                const date = new Date(dateString + 'T00:00:00');
+                const today = new Date();
+                today.setHours(0,0,0,0);
+                
+                if (date.getTime() === today.getTime()) return 'Hoje';
+                return date.toLocaleDateString('pt-BR', { day: '2-digit', month: 'long' });
+            } catch (e) {
+                return dateString;
+            }
+        }
+        
+        function formatCurrency(value) {
+            const num = parseFloat(value) || 0;
+            return num.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        }
+        
+        function getMonthFromDate(dateStr) {
+             return dateStr.substring(0, 7);
+        }
+
+        // --- Navegação Principal (Inferior e Ações) ---
+        function setupNavigation() {
+            const navButtons = document.querySelectorAll('.nav-button, .nav-action-button');
+            const sections = document.querySelectorAll('.app-section');
+            const bottomNavButtons = document.querySelectorAll('.nav-button');
+
+            navButtons.forEach(button => {
+                button.addEventListener('click', () => {
+                    const sectionId = button.dataset.section;
+                    
+                    sections.forEach(section => section.classList.add('hidden'));
+                    
+                    const activeSection = document.getElementById(`${sectionId}-section`);
+                    if(activeSection) activeSection.classList.remove('hidden');
+
+                    bottomNavButtons.forEach(btn => {
+                        if (btn.dataset.section === sectionId) {
+                            btn.classList.add('text-neon-pink');
+                            btn.classList.remove('text-gray-400');
+                        } else {
+                            btn.classList.add('text-gray-400');
+                            btn.classList.remove('text-neon-pink');
+                        }
+                    });
+                    
+                    window.scrollTo(0, 0);
+
+                    if (sectionId === 'home') {
+                        loadBirthdayReminders();
+                    }
+                });
+            });
+        }
+        
+        // --- Lógica de Busca ---
+        function setupSearchListeners() {
+            document.getElementById('home-search-client').addEventListener('input', (e) => {
+                const query = e.target.value;
+                document.getElementById('client-search-input').value = query;
+                document.querySelector('.nav-button[data-section="clientes"]').click();
+                filterClients(query);
+            });
+            
+            document.getElementById('client-search-input').addEventListener('input', (e) => {
+                filterClients(e.target.value);
+            });
+        }
+
+        function filterClients(query) {
+            const normalizedQuery = query.toLowerCase().trim();
+            const clientItems = document.querySelectorAll('.client-list-item');
+            let found = false;
+            clientItems.forEach(item => {
+                const name = (item.dataset.name || '').toLowerCase();
+                if (name.includes(normalizedQuery)) {
+                    item.classList.remove('hidden');
+                    found = true;
+                } else {
+                    item.classList.add('hidden');
+                }
+            });
+            
+            const noResultsMsg = document.getElementById('no-clients-msg');
+            if (noResultsMsg) {
+                 noResultsMsg.classList.toggle('hidden', found);
+                 noResultsMsg.innerText = `Nenhum cliente encontrado por "${query}"`;
+            }
+        }
+
+        // --- Modal de Confirmação ---
+        let confirmCallback = null;
+        function setupConfirmModal() {
+            const confirmModalOk = document.getElementById('confirm-modal-ok');
+            const confirmModalCancel = document.getElementById('confirm-modal-cancel');
+
+            confirmModalCancel.addEventListener('click', () => {
+                closeModal('confirm-modal');
+                confirmCallback = null;
+            });
+            confirmModalOk.addEventListener('click', () => {
+                if (confirmCallback) {
+                    confirmCallback();
+                }
+                closeModal('confirm-modal');
+                confirmCallback = null;
+            });
+        }
+        setupConfirmModal();
+
+        function showConfirmModal(title, text, onConfirm) {
+            document.getElementById('confirm-modal-title').innerText = title;
+            document.getElementById('confirm-modal-text').innerText = text;
+            confirmCallback = onConfirm;
+            openModal('confirm-modal');
+        }
+        
+        function showAlert(title, text) {
+             showConfirmModal(title, text, () => {});
+             document.getElementById('confirm-modal-ok').classList.add('hidden');
+             const cancelBtn = document.getElementById('confirm-modal-cancel');
+             cancelBtn.innerText = "Entendi";
+             
+             function onModalClose() {
+                 document.getElementById('confirm-modal-ok').classList.remove('hidden');
+                 cancelBtn.innerText = "Cancelar";
+                 document.getElementById('confirm-modal').removeEventListener('transitionend', onModalClose);
+             }
+             document.getElementById('confirm-modal').addEventListener('transitionend', onModalClose);
+         }
+
+        // --- Lógica da Página Inicial (Aniversários) ---
+        let allClientsCache = [];
+
+        async function loadBirthdayReminders() {
+            if (!userId) return;
+            
+            const birthdayListDiv = document.getElementById('birthday-list');
+            const currentMonth = new Date().getMonth() + 1;
+
+            const clients = allClientsCache;
+            if (clients.length === 0) {
+                 birthdayListDiv.innerHTML = '<p class="text-sm text-gray-400">Carregando...</p>';
+                 return;
+            }
+            
+            const birthdaysThisMonth = clients.filter(client => {
+                if (!client.dob) return false;
+                const clientMonth = parseInt(client.dob.split('-')[1], 10);
+                return clientMonth === currentMonth;
+            });
+            
+            birthdaysThisMonth.sort((a, b) => {
+                const dayA = a.dob.split('-')[2];
+                const dayB = b.dob.split('-')[2];
+                return dayA.localeCompare(dayB);
+            });
+
+            if (birthdaysThisMonth.length === 0) {
+                birthdayListDiv.innerHTML = '<p class="text-sm text-gray-400">Nenhum aniversário este mês.</p>';
+            } else {
+                birthdayListDiv.innerHTML = birthdaysThisMonth.map(client => {
+                    const day = client.dob.split('-')[2];
+                    return `<p class="text-sm text-gray-200 font-medium">Dia ${day} - ${client.name}</p>`;
+                }).join('');
+            }
+        }
+
+        // --- Lógica da Agenda (Firestore) ---
+        let currentAppointmentsListener = null;
+
+        function setupAgendaListeners() {
+            const dateInput = document.getElementById('agenda-date');
+            const addBtn = document.getElementById('add-appointment-btn');
+
+            dateInput.addEventListener('change', (e) => {
+                const newDate = e.target.value;
+                listenToAppointments(newDate);
+                document.getElementById('selected-date-display').innerText = formatDateForDisplay(newDate);
+            });
+
+            addBtn.addEventListener('click', async () => {
+                const date = dateInput.value;
+                const time = document.getElementById('agenda-time').value;
+                const clientSelect = document.getElementById('agenda-client-select');
+                const clientId = clientSelect.value;
+                const clientName = clientSelect.options[clientSelect.selectedIndex]?.text;
+                const service = document.getElementById('agenda-service').value;
+
+                if (!date || !time || !clientId) {
+                    showAlert("Campo em Falta", "Por favor, preencha data, hora e selecione a cliente.");
+                    return;
+                }
+
+                try {
+                    const client = allClientsCache.find(c => c.id === clientId);
+                    if (!client) {
+                        showAlert("Erro", "Cliente não encontrada. Tente atualizar a página.");
+                        return;
+                    }
+
+                    const newAppointment = {
+                        userId: userId,
+                        date: date,
+                        month: getMonthFromDate(date),
+                        time: time,
+                        clientId: clientId,
+                        clientName: clientName,
+                        clientPhone: client.phone || '',
+                        service: service,
+                        createdAt: new Date().toISOString()
+                    };
+                    
+                    await addDoc(collection(db, USERS_COLLECTION, userId, APPOINTMENTS_COLLECTION), newAppointment);
+                    
+                    document.getElementById('agenda-time').value = '';
+                    document.getElementById('agenda-client-select').value = '';
+                    document.getElementById('agenda-service').value = '';
+                    
+                } catch (e) {
+                    console.error("Erro ao adicionar agendamento: ", e);
+                    showAlert("Erro", "Não foi possível salvar o agendamento. Tente novamente.");
+                }
+            });
+        }
+        
+        function listenToAppointments(date) {
+            if (!userId) return;
+            
+            if (currentAppointmentsListener) {
+                currentAppointmentsListener();
+            }
+
+            const appointmentsList = document.getElementById('appointments-list');
+            appointmentsList.innerHTML = '<p class="text-gray-500">A carregar...</p>';
+            
+            const q = query(
+                collection(db, USERS_COLLECTION, userId, APPOINTMENTS_COLLECTION), 
+                where("date", "==", date),
+                orderBy("time", "asc")
+            );
+
+            currentAppointmentsListener = onSnapshot(q, (querySnapshot) => {
+                const appointmentsForDate = [];
+                querySnapshot.forEach((doc) => {
+                    appointmentsForDate.push({ id: doc.id, ...doc.data() });
+                });
+                renderAppointments(appointmentsForDate);
+            }, (error) => {
+                console.error("Erro ao ouvir agendamentos: ", error);
+                appointmentsList.innerHTML = '<p class="text-red-500">Erro ao carregar agendamentos.</p>';
+            });
+        }
+
+        function renderAppointments(appointments) {
+            const appointmentsList = document.getElementById('appointments-list');
+            
+            if (appointments.length === 0) {
+                appointmentsList.innerHTML = '<p id="no-appointments-msg" class="text-gray-500">Nenhum agendamento para este dia.</p>';
+                return;
+            }
+
+            appointmentsList.innerHTML = appointments.map(apt => {
+                const phone = apt.clientPhone;
+                const text = encodeURIComponent(`Olá ${apt.clientName}! A confirmar o seu agendamento na RafaLash para *${apt.service || 'o seu horário'}* no dia ${formatDateForDisplay(apt.date)} às ${apt.time}. Pode confirmar, por favor?`);
+                const whatsappLink = `https://wa.me/${phone}?text=${text}`;
+
+                return `
+                <div class="flex items-center justify-between p-4 card-bg rounded-lg border border-gray-700 shadow">
+                    <div class="flex items-center space-x-3">
+                        <span class="font-bold text-neon-pink text-lg">${apt.time}</span>
+                        <div>
+                            <p class="font-semibold text-white">${apt.clientName}</p>
+                            <p class="text-sm text-gray-400">${apt.service || 'Sem serviço'}</p>
+                        </div>
+                    </div>
+                    <div class="flex space-x-3">
+                        ${phone ? `<a href="${whatsappLink}" target="_blank" class="text-green-500 hover:text-green-400" title="Confirmar via WhatsApp">
+                            <i data-lucide="send" class="w-5 h-5"></i>
+                        </a>` : ''}
+                        <button data-id="${apt.id}" class="delete-appointment-btn text-red-500 hover:text-red-400" title="Apagar agendamento">
+                            <i data-lucide="trash-2" class="w-5 h-5"></i>
+                        </button>
+                    </div>
+                </div>
+            `;
+            }).join('');
+
+            lucide.createIcons();
+
+            document.querySelectorAll('.delete-appointment-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const id = e.currentTarget.dataset.id;
+                    showConfirmModal(
+                        "Apagar Agendamento",
+                        "Tem certeza que quer apagar este agendamento?",
+                        async () => {
+                            try {
+                                const docRef = doc(db, USERS_COLLECTION, userId, APPOINTMENTS_COLLECTION, id);
+                                await deleteDoc(docRef);
+                            } catch (e) {
+                                console.error("Erro ao apagar agendamento: ", e);
+                                showAlert("Erro", "Não foi possível apagar o agendamento.");
+                            }
+                        }
+                    );
+                });
+            });
+        }
+
+        // --- Lógica de Clientes (Firestore) ---
+        let currentClientsListener = null;
+
+        function setupClientListeners() {
+            document.getElementById('show-add-client-modal').addEventListener('click', () => {
+                document.getElementById('new-client-name').value = '';
+                document.getElementById('new-client-phone').value = '';
+                document.getElementById('new-client-dob').value = '';
+                openModal('add-client-modal');
+            });
+            document.getElementById('cancel-add-client').addEventListener('click', () => closeModal('add-client-modal'));
+            
+            document.getElementById('close-client-details').addEventListener('click', () => closeModal('client-details-modal'));
+
+            document.getElementById('save-new-client').addEventListener('click', async () => {
+                const name = document.getElementById('new-client-name').value;
+                const phone = document.getElementById('new-client-phone').value.replace(/\D/g, '');
+                const dob = document.getElementById('new-client-dob').value;
+                
+                if (!name) {
+                    showAlert("Campo em Falta", "Nome da cliente é obrigatório.");
+                    return;
+                }
+                
+                const newClient = {
+                    userId: userId,
+                    name: name,
+                    phone: phone,
+                    dob: dob,
+                    createdAt: new Date().toISOString()
+                };
+                
+                try {
+                    await addDoc(collection(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION), newClient);
+                    closeModal('add-client-modal');
+                } catch (e) {
+                    console.error("Erro ao salvar cliente: ", e);
+                    showAlert("Erro", "Não foi possível salvar a cliente.");
+                }
+            });
+            
+            document.getElementById('delete-client-btn').addEventListener('click', () => {
+                if (!currentClientId) return;
+                
+                showConfirmModal(
+                    "Apagar Cliente",
+                    "Tem certeza? TODO o histórico e anamnese desta cliente serão apagados.",
+                    async () => {
+                        try {
+                            const clientIdToDelete = currentClientId;
+                            currentClientId = null;
+
+                            const batch = writeBatch(db);
+                            
+                            // Apagar Histórico
+                            const historyQuery = query(collection(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION, clientIdToDelete, HISTORY_SUBCOLLECTION));
+                            const historySnapshot = await getDocs(historyQuery);
+                            historySnapshot.forEach(doc => {
+                                batch.delete(doc.ref);
+                            });
+
+                            // Apagar Anamnese
+                            const anamneseQuery = query(collection(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION, clientIdToDelete, ANAMNESE_SUBCOLLECTION));
+                            const anamneseSnapshot = await getDocs(anamneseQuery);
+                            anamneseSnapshot.forEach(doc => batch.delete(doc.ref));
+
+                            // Apagar o documento principal da cliente
+                            const clientDocRef = doc(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION, clientIdToDelete);
+                            batch.delete(clientDocRef);
+                            
+                            await batch.commit();
+                            
+                            closeModal('client-details-modal');
+                        } catch (e) {
+                             console.error("Erro ao apagar cliente: ", e);
+                             showAlert("Erro", "Não foi possível apagar a cliente.");
+                        }
+                    }
+                );
+            });
+            
+            document.getElementById('tab-history').addEventListener('click', () => switchClientTab('history'));
+            document.getElementById('tab-anamnese').addEventListener('click', () => switchClientTab('anamnese'));
+        }
+        
+        function listenToClients() {
+            if (!userId) return;
+            
+            if (currentClientsListener) {
+                currentClientsListener();
+            }
+            
+            const q = query(
+                collection(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION),
+                orderBy("name", "asc")
+            );
+
+            currentClientsListener = onSnapshot(q, (querySnapshot) => {
+                const clients = [];
+                querySnapshot.forEach((doc) => {
+                    clients.push({ id: doc.id, ...doc.data() });
+                });
+                allClientsCache = clients;
+                
+                renderClientList(clients);
+                updateAgendaClientSelect(clients);
+                loadBirthdayReminders();
+                
+            }, (error) => {
+                console.error("Erro ao ouvir clientes: ", error);
+                document.getElementById('client-list').innerHTML = '<p class="text-red-500">Erro ao carregar clientes.</p>';
+            });
+        }
+        
+        function renderClientList(clients) {
+            const clientListDiv = document.getElementById('client-list');
+            
+            if (clients.length === 0) {
+                clientListDiv.innerHTML = '<p id="no-clients-msg" class="text-gray-500">Nenhuma cliente cadastrada.</p>';
+                return;
+            }
+            
+            clientListDiv.innerHTML = clients.map(client => `
+                <button data-id="${client.id}" data-name="${client.name}" class="client-list-item w-full text-left p-4 card-bg rounded-lg shadow hover:bg-gray-800 transition-colors border border-gray-700">
+                    <p class="font-semibold text-lg text-white">${client.name}</p>
+                    <p class="text-sm text-gray-400">${client.phone || 'Sem telefone'}</p>
+                </button>
+            `).join('');
+
+            document.querySelectorAll('.client-list-item').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const id = e.currentTarget.dataset.id;
+                    openClientDetails(id);
+                });
+            });
+            
+            filterClients(document.getElementById('client-search-input').value);
+        }
+        
+        function updateAgendaClientSelect(clients) {
+            const select = document.getElementById('agenda-client-select');
+            const currentVal = select.value;
+            select.innerHTML = '<option value="" disabled selected>Selecione a cliente...</option>';
+            
+            clients.forEach(client => {
+                select.innerHTML += `<option value="${client.id}">${client.name}</option>`;
+            });
+            
+            select.value = currentVal;
+        }
+
+        // --- Lógica do Modal de Detalhes da Cliente (Histórico e Anamnese) ---
+        
+        let currentClientId = null;
+        let currentHistoryListener = null;
+        
+        function resetHistoryForm() {
+            document.getElementById('history-date').value = new Date().toISOString().split('T')[0];
+            document.getElementById('history-service').value = '';
+            document.getElementById('history-mapping').value = '';
+            document.getElementById('history-style').value = '';
+            document.getElementById('history-notes').value = '';
+        }
+        
+        async function openClientDetails(clientId) {
+            if (!userId) return;
+            
+            const client = allClientsCache.find(c => c.id === clientId);
+            if (!client) {
+                showAlert("Erro", "Cliente não encontrada.");
+                return;
+            }
+            
+            currentClientId = clientId;
+            
+            document.getElementById('client-details-name').innerText = client.name;
+            document.getElementById('client-details-phone').innerText = client.phone || 'Sem telefone';
+            document.getElementById('client-details-dob').innerText = client.dob ? `Nasc: ${formatDateForDisplay(client.dob)}` : '';
+            
+            resetHistoryForm();
+            switchClientTab('history');
+            await loadAnamneseData(clientId);
+            listenToClientHistory(clientId);
+            
+            openModal('client-details-modal');
+        }
+        
+        document.getElementById('add-history-btn').addEventListener('click', async () => {
+            if (!currentClientId || !userId) return;
+
+            const btn = document.getElementById('add-history-btn');
+            btn.disabled = true;
+            btn.innerText = "A salvar...";
+
+            try {
+                const newHistoryEntry = {
+                    date: document.getElementById('history-date').value,
+                    service: document.getElementById('history-service').value,
+                    mapping: document.getElementById('history-mapping').value,
+                    style: document.getElementById('history-style').value,
+                    notes: document.getElementById('history-notes').value,
+                    createdAt: new Date().toISOString()
+                };
+
+                const historyCollectionRef = collection(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION, currentClientId, HISTORY_SUBCOLLECTION);
+                await addDoc(historyCollectionRef, newHistoryEntry);
+
+                resetHistoryForm();
+                
+            } catch (e) {
+                console.error("Erro ao salvar histórico: ", e);
+                showAlert("Erro", "Não foi possível salvar a nota.");
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "Salvar Nota";
+            }
+        });
+        
+        function listenToClientHistory(clientId) {
+            if (currentHistoryListener) {
+                currentHistoryListener();
+            }
+            
+            const historyListDiv = document.getElementById('client-history-list');
+            historyListDiv.innerHTML = '<p class="text-gray-500">A carregar histórico...</p>';
+            
+            const q = query(
+                collection(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION, clientId, HISTORY_SUBCOLLECTION),
+                orderBy("date", "desc")
+            );
+
+            currentHistoryListener = onSnapshot(q, (querySnapshot) => {
+                const historyEntries = [];
+                querySnapshot.forEach((doc) => {
+                    historyEntries.push({ id: doc.id, ...doc.data() });
+                });
+                renderClientHistory(historyEntries);
+            }, (error) => {
+                console.error("Erro ao ouvir histórico: ", error);
+                historyListDiv.innerHTML = '<p class="text-red-500">Erro ao carregar histórico.</p>';
+            });
+        }
+        
+        function renderClientHistory(entries) {
+            const historyListDiv = document.getElementById('client-history-list');
+            
+            if (entries.length === 0) {
+                historyListDiv.innerHTML = '<p class="text-gray-500">Nenhum histórico encontrado.</p>';
+                return;
+            }
+
+            historyListDiv.innerHTML = entries.map(entry => `
+                <div class="p-4 bg-gray-800 rounded-lg border border-gray-700">
+                    <div class="flex justify-between items-center">
+                        <p class="text-sm font-semibold text-neon-pink">${formatDateForDisplay(entry.date)}</p>
+                        <button data-id="${entry.id}" class="delete-history-btn text-red-700 hover:text-red-500">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                        </button>
+                    </div>
+                    <p class="font-medium text-white mt-1">${entry.service || 'Nota'}</p>
+                    ${entry.mapping ? `<p class="text-sm text-gray-300">Mapping: ${entry.mapping}</p>` : ''}
+                    ${entry.style ? `<p class="text-sm text-gray-300">Estilo: ${entry.style}</p>` : ''}
+                    <p class="text-gray-300 mt-2 whitespace-pre-wrap">${entry.notes || 'Sem notas.'}</p>
+                </div>
+            `).join('');
+            
+            lucide.createIcons();
+            
+            document.querySelectorAll('.delete-history-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const id = e.currentTarget.dataset.id;
+                    
+                    showConfirmModal("Apagar Nota?", "Tem certeza que quer apagar esta nota do histórico?", async () => {
+                        try {
+                            const docRef = doc(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION, currentClientId, HISTORY_SUBCOLLECTION, id);
+                            await deleteDoc(docRef);
+                        } catch (e) {
+                            console.error("Erro ao apagar nota: ", e);
+                            showAlert("Erro", "Não foi possível apagar a nota.");
+                        }
+                    });
+                });
+            });
+        }
+        
+        // --- Lógica da Ficha de Anamnese (Firestore) ---
+        
+        const anamneseQuestions = [
+            { id: 'alergia-cosmeticos', label: 'Alergia a cosméticos' },
+            { id: 'alergia-esmalte', label: 'Alergia a esmalte' },
+            { id: 'lentes-contato', label: 'Usa lentes de contato' },
+            { id: 'problema-tireoide', label: 'Problemas na tireoide' },
+            { id: 'diabetes', label: 'Diabetes' },
+            { id: 'hipertensao', label: 'Hipertensão' },
+            { id: 'claustrofobia', label: 'Claustrofobia' },
+            { id: 'asma-bronquite', label: 'Asma ou bronquite' },
+            { id: 'olhos-secos', label: 'Síndrome do olho seco' },
+            { id: 'conjuntivite', label: 'Conjuntivite (recente)' },
+            { id: 'blefarite', label: 'Blefarite (recente)' },
+            { id: 'cirurgia-olhos', label: 'Cirurgia nos olhos (recente)' },
+            { id: 'gravida-amamentando', label: 'Grávida ou amamentando' },
+        ];
+        
+        function setupAnamnese() {
+            const formDiv = document.getElementById('anamnese-form');
+            formDiv.innerHTML = anamneseQuestions.map(q => `
+                <label class="flex items-center space-x-3 p-3 card-bg border border-gray-700 rounded-lg">
+                    <input type="checkbox" id="${q.id}" name="anamnese-check" class="anamnese-checkbox h-5 w-5 rounded bg-gray-700 border-gray-600 text-neon-pink focus:ring-neon-pink">
+                    <span class="text-gray-200">${q.label}</span>
+                </label>
+            `).join('');
+            
+            document.getElementById('save-anamnese-btn').addEventListener('click', saveAnamneseData);
+        }
+        
+        async function loadAnamneseData(clientId) {
+            if (!userId) return;
+            
+            const notesTextarea = document.getElementById('anamnese-notes');
+            const checkboxes = document.querySelectorAll('.anamnese-checkbox');
+            
+            notesTextarea.value = '';
+            checkboxes.forEach(chk => chk.checked = false);
+            
+            try {
+                const docRef = doc(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION, clientId, ANAMNESE_SUBCOLLECTION, 'data');
+                const docSnap = await getDoc(docRef);
+                
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    notesTextarea.value = data.notes || '';
+                    anamneseQuestions.forEach(q => {
+                        const checkbox = document.getElementById(q.id);
+                        if (checkbox && data.questions && data.questions[q.id]) {
+                            checkbox.checked = true;
+                        }
+                    });
+                }
+            } catch (e) {
+                console.error("Erro ao carregar anamnese: ", e);
+            }
+        }
+        
+        async function saveAnamneseData() {
+            if (!currentClientId || !userId) return;
+            
+            const btn = document.getElementById('save-anamnese-btn');
+            btn.disabled = true;
+            btn.innerText = "A salvar...";
+            
+            try {
+                const questionsData = {};
+                anamneseQuestions.forEach(q => {
+                    const checkbox = document.getElementById(q.id);
+                    questionsData[q.id] = checkbox.checked;
+                });
+                
+                const notes = document.getElementById('anamnese-notes').value;
+                
+                const anamneseData = {
+                    questions: questionsData,
+                    notes: notes,
+                    updatedAt: new Date().toISOString()
+                };
+                
+                const docRef = doc(db, USERS_COLLECTION, userId, CLIENTS_COLLECTION, currentClientId, ANAMNESE_SUBCOLLECTION, 'data');
+                await setDoc(docRef, anamneseData);
+                
+                showAlert("Sucesso!", "Ficha de Anamnese salva com sucesso.");
+                
+            } catch (e) {
+                console.error("Erro ao salvar anamnese: ", e);
+                showAlert("Erro", "Não foi possível salvar a ficha.");
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "Salvar Anamnese";
+            }
+        }
+
+        function switchClientTab(tabId) {
+            document.getElementById('tab-history').classList.toggle('border-neon-pink', tabId === 'history');
+            document.getElementById('tab-history').classList.toggle('text-neon-pink', tabId === 'history');
+            document.getElementById('tab-history').classList.toggle('text-gray-400', tabId !== 'history');
+            document.getElementById('tab-history').classList.toggle('border-transparent', tabId !== 'history');
+            
+            document.getElementById('tab-anamnese').classList.toggle('border-neon-pink', tabId === 'anamnese');
+            document.getElementById('tab-anamnese').classList.toggle('text-neon-pink', tabId === 'anamnese');
+            document.getElementById('tab-anamnese').classList.toggle('text-gray-400', tabId !== 'anamnese');
+            document.getElementById('tab-anamnese').classList.toggle('border-transparent', tabId !== 'anamnese');
+            
+            document.getElementById('tab-content-history').classList.toggle('hidden', tabId !== 'history');
+            document.getElementById('tab-content-anamnese').classList.toggle('hidden', tabId !== 'anamnese');
+        }
+
+        // --- Lógica Financeira (Firestore) ---
+        let currentTransactionsListener = null;
+
+        function setupFinanceListeners() {
+            const monthInput = document.getElementById('finance-month');
+            
+            monthInput.addEventListener('change', (e) => {
+                listenToTransactions(e.target.value);
+            });
+
+            document.getElementById('show-add-entrada-modal').addEventListener('click', () => {
+                document.getElementById('finance-modal-title').innerText = "Nova Entrada";
+                document.getElementById('finance-entry-type').value = 'entrada';
+                document.getElementById('save-finance-entry').className = "grad-blue text-white font-bold py-2 px-5 rounded-lg shadow-md hover:opacity-90";
+                resetFinanceModal();
+                openModal('finance-entry-modal');
+            });
+            document.getElementById('show-add-saida-modal').addEventListener('click', () => {
+                document.getElementById('finance-modal-title').innerText = "Nova Saída";
+                document.getElementById('finance-entry-type').value = 'saida';
+                document.getElementById('save-finance-entry').className = "grad-pink text-white font-bold py-2 px-5 rounded-lg shadow-md hover:opacity-90";
+                resetFinanceModal();
+                openModal('finance-entry-modal');
+            });
+
+            document.getElementById('cancel-finance-entry').addEventListener('click', () => closeModal('finance-entry-modal'));
+            
+            document.getElementById('save-finance-entry').addEventListener('click', async () => {
+                const type = document.getElementById('finance-entry-type').value;
+                const desc = document.getElementById('finance-entry-desc').value;
+                const amount = parseFloat(document.getElementById('finance-entry-amount').value);
+                const date = document.getElementById('finance-entry-date').value;
+
+                if (!desc || isNaN(amount) || amount <= 0 || !date) {
+                    showAlert("Campos Inválidos", "Preencha descrição, data e um valor válido.");
+                    return;
+                }
+                
+                try {
+                    const newTransaction = {
+                        userId: userId,
+                        type: type,
+                        desc: desc,
+                        amount: amount,
+                        date: date,
+                        month: getMonthFromDate(date),
+                        createdAt: new Date().toISOString()
+                    };
+                    
+                    await addDoc(collection(db, USERS_COLLECTION, userId, TRANSACTIONS_COLLECTION), newTransaction);
+                    closeModal('finance-entry-modal');
+                    
+                } catch (e) {
+                    console.error("Erro ao salvar lançamento: ", e);
+                    showAlert("Erro", "Não foi possível salvar o lançamento.");
+                }
+            });
+        }
+        
+        function resetFinanceModal() {
+            document.getElementById('finance-entry-desc').value = '';
+            document.getElementById('finance-entry-amount').value = '';
+            document.getElementById('finance-entry-date').value = new Date().toISOString().split('T')[0];
+        }
+
+        function listenToTransactions(month) {
+            if (!userId) return;
+            
+            if (currentTransactionsListener) {
+                currentTransactionsListener();
+            }
+
+            const financeList = document.getElementById('finance-list');
+            financeList.innerHTML = '<p class="text-gray-500">A carregar...</p>';
+
+            const q = query(
+                collection(db, USERS_COLLECTION, userId, TRANSACTIONS_COLLECTION),
+                where("month", "==", month),
+                orderBy("date", "desc")
+            );
+
+            currentTransactionsListener = onSnapshot(q, (querySnapshot) => {
+                const transactions = [];
+                querySnapshot.forEach((doc) => {
+                    transactions.push({ id: doc.id, ...doc.data() });
+                });
+                renderTransactions(transactions);
+                calculateTotals(transactions);
+            }, (error) => {
+                console.error("Erro ao ouvir lançamentos: ", error);
+                financeList.innerHTML = '<p class="text-red-500">Erro ao carregar lançamentos.</p>';
+            });
+        }
+        
+        function renderTransactions(transactions) {
+            const financeList = document.getElementById('finance-list');
+            if (transactions.length === 0) {
+                financeList.innerHTML = '<p class="text-gray-500">Nenhum lançamento para este mês.</p>';
+                return;
+            }
+
+            financeList.innerHTML = transactions.map(t => {
+                const isEntrada = t.type === 'entrada';
+                return `
+                <div class="flex items-center justify-between p-4 card-bg rounded-lg border border-gray-700">
+                    <div>
+                        <p class="font-semibold text-white">${t.desc}</p>
+                        <p class="text-sm text-gray-400">${formatDateForDisplay(t.date)}</p>
+                    </div>
+                    <div class="flex items-center space-x-3">
+                        <span class="font-bold ${isEntrada ? 'text-green-400' : 'text-red-400'}">
+                            ${isEntrada ? '+' : '-'} ${formatCurrency(t.amount)}
+                        </span>
+                        <button data-id="${t.id}" class="delete-transaction-btn text-red-700 hover:text-red-500">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                        </button>
+                    </div>
+                </div>
+                `;
+            }).join('');
+            
+            lucide.createIcons();
+            
+            document.querySelectorAll('.delete-transaction-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const id = e.currentTarget.dataset.id;
+                    showConfirmModal("Apagar Lançamento?", "Tem certeza?", async () => {
+                        try {
+                            const docRef = doc(db, USERS_COLLECTION, userId, TRANSACTIONS_COLLECTION, id);
+                            await deleteDoc(docRef);
+                        } catch (e) {
+                            console.error("Erro ao apagar lançamento: ", e);
+                        }
+                    });
+                });
+            });
+        }
+        
+        function calculateTotals(transactions) {
+            let totalEntrada = 0;
+            let totalSaida = 0;
+            
+            transactions.forEach(t => {
+                if (t.type === 'entrada') {
+                    totalEntrada += t.amount;
+                } else {
+                    totalSaida += t.amount;
+                }
+            });
+            
+            const saldo = totalEntrada - totalSaida;
+            
+            document.getElementById('finance-total-entrada').innerText = formatCurrency(totalEntrada);
+            document.getElementById('finance-total-saida').innerText = formatCurrency(totalSaida);
+            document.getElementById('finance-total-saldo').innerText = formatCurrency(saldo);
+            
+            const saldoEl = document.getElementById('finance-total-saldo');
+            saldoEl.classList.remove('text-green-400', 'text-red-400', 'text-blue-400');
+            if (saldo > 0) {
+                saldoEl.classList.add('text-green-400');
+            } else if (saldo < 0) {
+                saldoEl.classList.add('text-red-400');
+            } else {
+                saldoEl.classList.add('text-blue-400');
+            }
+        }
+        
+        // --- Lógica de Stock (Firestore) ---
+        let currentStockListener = null;
+
+        function setupStockListeners() {
+            document.getElementById('show-add-stock-modal').addEventListener('click', () => {
+                document.getElementById('new-stock-name').value = '';
+                document.getElementById('new-stock-qty').value = '1';
+                openModal('add-stock-modal');
+            });
+            document.getElementById('cancel-add-stock').addEventListener('click', () => closeModal('add-stock-modal'));
+            
+            document.getElementById('save-new-stock').addEventListener('click', async () => {
+                const name = document.getElementById('new-stock-name').value;
+                const qty = parseInt(document.getElementById('new-stock-qty').value, 10);
+                
+                if (!name || isNaN(qty) || qty < 0) {
+                    showAlert("Campos Inválidos", "Nome e quantidade válida são obrigatórios.");
+                    return;
+                }
+                
+                try {
+                    const newItem = {
+                        userId: userId,
+                        name: name,
+                        qty: qty,
+                        createdAt: new Date().toISOString()
+                    };
+                    await addDoc(collection(db, USERS_COLLECTION, userId, STOCK_COLLECTION), newItem);
+                    closeModal('add-stock-modal');
+                } catch (e) {
+                    console.error("Erro ao salvar stock: ", e);
+                }
+            });
+        }
+        
+        function listenToStock() {
+            if (!userId) return;
+
+            if (currentStockListener) {
+                currentStockListener();
+            }
+
+            const stockList = document.getElementById('stock-list');
+            stockList.innerHTML = '<p class="text-gray-500">A carregar...</p>';
+
+            const q = query(
+                collection(db, USERS_COLLECTION, userId, STOCK_COLLECTION),
+                orderBy("name", "asc")
+            );
+
+            currentStockListener = onSnapshot(q, (querySnapshot) => {
+                const items = [];
+                querySnapshot.forEach((doc) => {
+                    items.push({ id: doc.id, ...doc.data() });
+                });
+                renderStockList(items);
+            }, (error) => {
+                console.error("Erro ao ouvir stock: ", error);
+                stockList.innerHTML = '<p class="text-red-500">Erro ao carregar stock.</p>';
+            });
+        }
+        
+        function renderStockList(items) {
+            const stockList = document.getElementById('stock-list');
+            if (items.length === 0) {
+                stockList.innerHTML = '<p class="text-gray-500">Nenhum produto em stock.</p>';
+                return;
+            }
+            
+            stockList.innerHTML = items.map(item => `
+                <div class="flex items-center justify-between p-4 card-bg rounded-lg border border-gray-700">
+                    <div>
+                        <p class="font-semibold text-white">${item.name}</p>
+                        <p class="text-sm ${item.qty <= 0 ? 'text-red-500' : 'text-gray-400'}">
+                            Em stock: ${item.qty}
+                        </p>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <button data-id="${item.id}" data-qty="${item.qty}" class="stock-adjust-btn" data-op="-1" title="Usar 1">
+                            <i data-lucide="minus-circle" class="w-6 h-6 text-red-500 hover:text-red-400"></i>
+                        </button>
+                        <button data-id="${item.id}" data-qty="${item.qty}" class="stock-adjust-btn" data-op="1" title="Adicionar 1">
+                            <i data-lucide="plus-circle" class="w-6 h-6 text-green-500 hover:text-green-400"></i>
+                        </button>
+                        <button data-id="${item.id}" class="delete-stock-btn text-gray-600 hover:text-red-500" title="Apagar Produto">
+                            <i data-lucide="trash-2" class="w-5 h-5"></i>
+                        </button>
+                    </div>
+                </div>
+            `).join('');
+            
+            lucide.createIcons();
+            
+            document.querySelectorAll('.stock-adjust-btn').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    const id = e.currentTarget.dataset.id;
+                    let qty = parseInt(e.currentTarget.dataset.qty, 10);
+                    const op = parseInt(e.currentTarget.dataset.op, 10);
+                    
+                    const newQty = qty + op;
+                    if (newQty < 0) return;
+                    
+                    try {
+                        const docRef = doc(db, USERS_COLLECTION, userId, STOCK_COLLECTION, id);
+                        await updateDoc(docRef, { qty: newQty });
+                    } catch (e) {
+                        console.error("Erro ao atualizar stock: ", e);
+                    }
+                });
+            });
+            
+            document.querySelectorAll('.delete-stock-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const id = e.currentTarget.dataset.id;
+                    showConfirmModal("Apagar Produto?", "Tem certeza que quer apagar este produto do stock?", async () => {
+                        try {
+                            const docRef = doc(db, USERS_COLLECTION, userId, STOCK_COLLECTION, id);
+                            await deleteDoc(docRef);
+                        } catch(e) {
+                            console.error("Erro ao apagar stock: ", e);
+                        }
+                    });
+                });
+            });
+        }
+
+    </script>
+    
+    <style>
+        body { font-family: 'Poppins', sans-serif; background-color: #121212; color: #E0E0E0; }
+        .card-bg { background-color: #1E1E1E; }
+        .neon-pink { color: #F472B6; }
+        .border-neon-pink { border-color: #F472B6; }
+        .grad-pink { background: linear-gradient(to right, #EC4899, #D94686); }
+        .grad-blue { background: linear-gradient(to right, #3B82F6, #2563EB); }
+        .grad-purple { background: linear-gradient(to right, #A78BFA, #8B5CF6); }
+        .dark-input, .dark-select { background-color: #2A2A2A; border-color: #444; color: #FFF; }
+        .dark-input:focus, .dark-select:focus { background-color: #1E1E1E; border-color: #F472B6; outline: none; box-shadow: 0 0 0 2px rgba(244, 114, 182, 0.5); }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #1E1E1E; }
+        ::-webkit-scrollbar-thumb { background: #F472B6; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #D94686; }
+        input[type="date"]::-webkit-calendar-picker-indicator,
+        input[type="month"]::-webkit-calendar-picker-indicator { filter: invert(1); }
+        .modal { transition: opacity 0.25s ease; }
+        .modal-content { transition: transform 0.25s ease; }
+    </style>
+</head>
+<body class="overscroll-none">
+
+    <div id="loading-overlay" class="fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-[100] p-4">
+        <div class="text-center">
+            <svg class="animate-spin h-12 w-12 text-neon-pink mx-auto" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            <p class="text-white mt-4 text-lg">A ligar à nuvem...</p>
+            <p class="text-gray-400 text-sm">A autenticar e a carregar os seus dados.</p>
+        </div>
+    </div>
+
+
+    <div id="app-content" class="min-h-screen pb-24">
+        
+        <header class="card-bg p-4 flex justify-between items-center shadow-lg sticky top-0 z-40 border-b border-gray-800">
+            <h1 class="text-3xl font-bold grad-pink bg-clip-text text-transparent">RafaLash</h1>
+            <div class="flex items-center space-x-3">
+                <button class="text-gray-300 hover:text-white">
+                    <i data-lucide="bell" class="w-6 h-6"></i>
+                </button>
+                <img src="https://placehold.co/40x40/F472B6/FFFFFF?text=R" alt="Perfil" class="w-8 h-8 rounded-full border-2 border-neon-pink">
+            </div>
+        </header>
+
+        <main class="p-4">
+
+            <section id="home-section" class="app-section">
+                <h2 class="text-3xl font-bold text-white mb-2">Olá, Rafaela!</h2>
+                <p class="text-gray-400 mb-6">Pronta para organizar seu dia?</p>
+                
+                <div id="birthday-reminders-card" class="mb-6 card-bg p-4 rounded-lg shadow-lg border-l-4 border-neon-pink">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-lg font-semibold text-white">Aniversariantes do Mês</h3>
+                        <i data-lucide="cake" class="w-6 h-6 text-neon-pink"></i>
+                    </div>
+                    <div id="birthday-list" class="mt-3 text-gray-300">
+                        <p class="text-sm text-gray-400">A carregar...</p>
+                    </div>
+                </div>
+
+                <div class="relative mb-6">
+                    <input type="text" id="home-search-client" placeholder="Buscar cliente..." class="dark-input w-full p-3 pl-10 rounded-lg">
+                    <i data-lucide="search" class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-500"></i>
+                </div>
+                
+                <div class="mb-8">
+                    <h3 class="text-lg font-semibold text-white mb-3">Ações rápidas</h3>
+                    <div class="grid grid-cols-2 gap-4">
+                        <button data-section="agenda" class="nav-action-button grad-blue text-white p-4 rounded-lg shadow-lg text-left">
+                            <i data-lucide="calendar" class="w-7 h-7 mb-2"></i>
+                            <span class="font-semibold">Agendar Cliente</span>
+                        </button>
+                        <button data-section="clientes" class="nav-action-button grad-pink text-white p-4 rounded-lg shadow-lg text-left">
+                            <i data-lucide="users" class="w-7 h-7 mb-2"></i>
+                            <span class="font-semibold">Clientes</span>
+                        </button>
+                        <button data-section="financeiro" class="nav-action-button card-bg border border-gray-700 text-white p-4 rounded-lg shadow-lg text-left">
+                            <i data-lucide="dollar-sign" class="w-7 h-7 mb-2 text-green-400"></i>
+                            <span class="font-semibold">Financeiro</span>
+                        </button>
+                    </div>
+                </div>
+            </section>
+            
+            <section id="agenda-section" class="app-section hidden">
+                <h2 class="text-3xl font-bold text-white mb-6">Agenda</h2>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    
+                    <div class="md:col-span-1 card-bg p-6 rounded-2xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-white">Novo Agendamento</h3>
+                        
+                        <div class="mb-4">
+                            <label for="agenda-date" class="block text-sm font-medium text-gray-300 mb-1">Data</label>
+                            <input type="date" id="agenda-date" class="dark-input w-full p-3 border rounded-lg">
+                        </div>
+                        
+                        <div class="mb-4">
+                            <label for="agenda-time" class="block text-sm font-medium text-gray-300 mb-1">Hora</label>
+                            <input type="time" id="agenda-time" class="dark-input w-full p-3 border rounded-lg">
+                        </div>
+
+                        <div class="mb-4">
+                            <label for="agenda-client-select" class="block text-sm font-medium text-gray-300 mb-1">Cliente *</label>
+                            <select id="agenda-client-select" class="dark-select w-full p-3 border rounded-lg">
+                                <option value="" disabled selected>Selecione a cliente...</option>
+                            </select>
+                        </div>
+
+                        <div class="mb-4">
+                            <label for="agenda-service" class="block text-sm font-medium text-gray-300 mb-1">Serviço</label>
+                            <input type="text" id="agenda-service" placeholder="Ex: Volume Brasileiro" class="dark-input w-full p-3 border rounded-lg">
+                        </div>
+                        
+                        <button id="add-appointment-btn" class="w-full grad-pink text-white font-bold py-3 px-4 rounded-lg shadow-md hover:opacity-90 transition-opacity duration-200">
+                            Salvar Agendamento
+                        </button>
+                    </div>
+                    
+                    <div class="md:col-span-2 card-bg p-6 rounded-2xl shadow-lg">
+                        <h3 class="text-xl font-semibold mb-4 text-white">Horários de <span id="selected-date-display">Hoje</span></h3>
+                        <div id="appointments-list" class="space-y-4">
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section id="clientes-section" class="app-section hidden">
+                <h2 class="text-3xl font-bold text-white mb-6">Clientes</h2>
+                
+                <div class="relative mb-4">
+                    <input type="text" id="client-search-input" placeholder="Buscar cliente..." class="dark-input w-full p-3 pl-10 rounded-lg">
+                    <i data-lucide="search" class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-500"></i>
+                </div>
+                <button id="show-add-client-modal" class="w-full grad-pink text-white font-bold py-3 px-4 rounded-lg shadow-md hover:opacity-90 transition-opacity duration-200 mb-6">
+                    + Nova Cliente
+                </button>
+
+                <div id="client-list" class="space-y-3">
+                    <p class="text-gray-500">A carregar...</p>
+                </div>
+            </section>
+
+            <section id="ia-section" class="app-section hidden">
+                 <h2 class="text-3xl font-bold text-white mb-6">Análise com IA</h2>
+                 <p class="text-gray-400">Esta função foi desativada para manter o aplicativo no plano gratuito do Firebase (Plano Spark).</p>
+            </section>
+            
+            <section id="financeiro-section" class="app-section hidden">
+                <h2 class="text-3xl font-bold text-white mb-6">Financeiro</h2>
+
+                <div class="grid grid-cols-3 gap-3 mb-6">
+                    <div class="card-bg p-4 rounded-lg shadow-lg border-l-4 border-green-500">
+                        <p class="text-sm text-gray-400">Entrada</p>
+                        <p id="finance-total-entrada" class="text-lg font-bold text-green-400">R$ 0,00</p>
+                    </div>
+                    <div class="card-bg p-4 rounded-lg shadow-lg border-l-4 border-red-500">
+                        <p class="text-sm text-gray-400">Saída</p>
+                        <p id="finance-total-saida" class="text-lg font-bold text-red-400">R$ 0,00</p>
+                    </div>
+                    <div class="card-bg p-4 rounded-lg shadow-lg border-l-4 border-blue-500">
+                        <p class="text-sm text-gray-400">Saldo</p>
+                        <p id="finance-total-saldo" class="text-lg font-bold text-blue-400">R$ 0,00</p>
+                    </div>
+                </div>
+
+                <div class="mb-4">
+                    <label for="finance-month" class="block text-sm font-medium text-gray-300 mb-1">Filtrar por Mês</label>
+                    <input type="month" id="finance-month" class="dark-input w-full p-3 border rounded-lg">
+                </div>
+
+                <div class="grid grid-cols-2 gap-4 mb-6">
+                    <button id="show-add-entrada-modal" class="grad-blue text-white font-semibold py-3 rounded-lg shadow-md">+ Nova Entrada</button>
+                    <button id="show-add-saida-modal" class="grad-pink text-white font-semibold py-3 rounded-lg shadow-md">- Nova Saída</button>
+                </div>
+
+                <h3 class="text-xl font-semibold text-white mb-4">Lançamentos do Período</h3>
+                <div id="finance-list" class="space-y-3">
+                    <p class="text-gray-500">A carregar...</p>
+                </div>
+            </section>
+
+            <section id="stock-section" class="app-section hidden">
+                <h2 class="text-3xl font-bold text-white mb-6">Gestão de Stock</h2>
+                
+                <button id="show-add-stock-modal" class="w-full grad-pink text-white font-bold py-3 px-4 rounded-lg shadow-md hover:opacity-90 transition-opacity duration-200 mb-6">
+                    + Adicionar Produto ao Stock
+                </button>
+
+                <h3 class="text-xl font-semibold text-white mb-4">Produtos em Stock</h3>
+                <div id="stock-list" class="space-y-3">
+                    <p class="text-gray-500">A carregar...</p>
+                </div>
+            </section>
+
+        </main>
+    </div>
+
+    <nav class="card-bg fixed bottom-0 left-0 right-0 grid grid-cols-5 z-50 border-t border-gray-800 shadow-inner-top">
+        <button data-section="home" class="nav-button flex flex-col items-center justify-center p-3 text-neon-pink">
+            <i data-lucide="home" class="w-6 h-6 mb-1"></i>
+            <span class="text-xs font-medium">Início</span>
+        </button>
+        <button data-section="agenda" class="nav-button flex flex-col items-center justify-center p-3 text-gray-400 hover:text-neon-pink">
+            <i data-lucide="calendar" class="w-6 h-6 mb-1"></i>
+            <span class="text-xs font-medium">Agenda</span>
+        </button>
+        <button data-section="clientes" class="nav-button flex flex-col items-center justify-center p-3 text-gray-400 hover:text-neon-pink">
+            <i data-lucide="users" class="w-6 h-6 mb-1"></i>
+            <span class="text-xs font-medium">Clientes</span>
+        </button>
+        <button data-section="financeiro" class="nav-button flex flex-col items-center justify-center p-3 text-gray-400 hover:text-neon-pink">
+            <i data-lucide="dollar-sign" class="w-6 h-6 mb-1"></i>
+            <span class="text-xs font-medium">Financeiro</span>
+        </button>
+        <button data-section="stock" class="nav-button flex flex-col items-center justify-center p-3 text-gray-400 hover:text-neon-pink">
+            <i data-lucide="box" class="w-6 h-6 mb-1"></i>
+            <span class="text-xs font-medium">Stock</span>
+        </button>
+    </nav>
+
+
+    <div id="add-client-modal" class="modal fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center p-4 opacity-0 pointer-events-none z-50">
+        <div class="modal-content card-bg w-full max-w-md p-6 rounded-2xl shadow-xl transform scale-95 transition-all">
+            <h3 class="text-2xl font-bold mb-6 text-white">Nova Cliente</h3>
+            <div class="mb-4">
+                <label for="new-client-name" class="block text-sm font-medium text-gray-300 mb-1">Nome *</label>
+                <input type="text" id="new-client-name" placeholder="Nome completo da cliente" class="dark-input w-full p-3 border rounded-lg">
+            </div>
+            <div class="mb-4">
+                <label for="new-client-phone" class="block text-sm font-medium text-gray-300 mb-1">Telefone / WhatsApp</label>
+                <input type="tel" id="new-client-phone" placeholder="11987654321 (só números)" class="dark-input w-full p-3 border rounded-lg">
+            </div>
+            <div class="mb-6">
+                <label for="new-client-dob" class="block text-sm font-medium text-gray-300 mb-1">Data de Nascimento</label>
+                <input type="date" id="new-client-dob" class="dark-input w-full p-3 border rounded-lg">
+            </div>
+            <div class="flex justify-end space-x-3">
+                <button id="cancel-add-client" class="bg-gray-700 text-gray-200 font-medium py-2 px-5 rounded-lg hover:bg-gray-600">
+                    Cancelar
+                </button>
+                <button id="save-new-client" class="grad-pink text-white font-bold py-2 px-5 rounded-lg shadow-md hover:opacity-90">
+                    Salvar Cliente
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="client-details-modal" class="modal fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center p-4 opacity-0 pointer-events-none z-50">
+        <div class="modal-content card-bg w-full max-w-md p-0 rounded-2xl shadow-xl transform scale-95 transition-all h-5/6 flex flex-col">
+            <div class="p-6 pb-0">
+                <div class="flex justify-between items-start mb-2">
+                    <div>
+                        <h3 id="client-details-name" class="text-2xl font-bold text-white"></h3>
+                        <p id="client-details-phone" class="text-gray-400"></p>
+                        <p id="client-details-dob" class="text-sm text-gray-400"></p>
+                    </div>
+                    <button id="close-client-details" class="text-gray-400 hover:text-white">
+                        <i data-lucide="x" class="w-6 h-6"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="px-6 border-b border-gray-700">
+                <nav class="flex space-x-4">
+                    <button id="tab-history" class="tab-btn py-3 px-1 border-b-2 border-neon-pink text-neon-pink font-medium">Histórico</button>
+                    <button id="tab-anamnese" class="tab-btn py-3 px-1 border-b-2 border-transparent text-gray-400 hover:border-gray-500 hover:text-gray-200 font-medium">Anamnese</button>
+                </nav>
+            </div>
+            
+            <div class="overflow-y-auto flex-1">
+                <div id="tab-content-history" class="tab-content p-6">
+                    <div class="mb-6 card-bg border border-gray-700 p-4 rounded-lg">
+                        <h4 class="text-lg font-semibold mb-3 text-white">Adicionar ao Histórico</h4>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-3">
+                            <input type="date" id="history-date" class="dark-input w-full p-3 border rounded-lg">
+                            <input type="text" id="history-service" placeholder="Serviço (ex: Fox Eye)" class="dark-input w-full p-3 border rounded-lg">
+                            <input type="text" id="history-mapping" placeholder="Mapping (ex: 9-12-10)" class="dark-input w-full p-3 border rounded-lg">
+                            <input type="text" id="history-style" placeholder="Curvatura/Esp. (ex: D, 0.07)" class="dark-input w-full p-3 border rounded-lg">
+                        </div>
+                        <textarea id="history-notes" rows="3" placeholder="Notas sobre o procedimento..." class="dark-input w-full p-3 border rounded-lg"></textarea>
+                        
+                        <div class="hidden">
+                            <input type="file" id="history-photo-before" onchange="previewHistoryImage(this, 'before-preview')">
+                            <img id="before-preview">
+                            <input type="file" id="history-photo-after" onchange="previewHistoryImage(this, 'after-preview')">
+                            <img id="after-preview">
+                        </div>
+
+
+                        <button id="add-history-btn" class="mt-4 grad-pink text-white font-bold py-2 px-4 rounded-lg shadow-sm hover:opacity-90 w-full">
+                            Salvar Nota
+                        </button>
+                    </div>
+                    
+                    <h4 class="text-lg font-semibold mb-3 text-white">Histórico de Trabalhos</h4>
+                    <div id="client-history-list" class="space-y-4">
+                        </div>
+                </div>
+                
+                <div id="tab-content-anamnese" class="tab-content p-6 hidden">
+                    <h4 class="text-lg font-semibold mb-3 text-white">Ficha de Anamnese</h4>
+                    <p class="text-sm text-gray-400 mb-4">Marque as opções que se aplicam à cliente.</p>
+                    <div id="anamnese-form" class="space-y-3">
+                        </div>
+                    <div class="mt-4">
+                        <label for="anamnese-notes" class="block text-sm font-medium text-gray-300 mb-1">Observações Adicionais</label>
+                        <textarea id="anamnese-notes" rows="4" placeholder="Descreva outras alergias ou condições..." class="dark-input w-full p-3 border rounded-lg"></textarea>
+                    </div>
+                    <button id="save-anamnese-btn" class="mt-4 grad-blue text-white font-bold py-2 px-4 rounded-lg shadow-sm hover:opacity-90 w-full">
+                        Salvar Anamnese
+                    </button>
+                </div>
+            </div>
+
+            <div class="p-6 mt-auto border-t border-gray-700">
+                 <button id="delete-client-btn" class="w-full bg-red-800 text-red-200 font-medium py-2 px-4 rounded-lg hover:bg-red-700">
+                     Apagar Cliente
+                 </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="finance-entry-modal" class="modal fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center p-4 opacity-0 pointer-events-none z-50">
+        <div class="modal-content card-bg w-full max-w-md p-6 rounded-2xl shadow-xl transform scale-95 transition-all">
+            <h3 id="finance-modal-title" class="text-2xl font-bold mb-6 text-white">Novo Lançamento</h3>
+            <input type="hidden" id="finance-entry-type">
+            
+            <div class="mb-4">
+                <label for="finance-entry-desc" class="block text-sm font-medium text-gray-300 mb-1">Descrição</label>
+                <input type="text" id="finance-entry-desc" placeholder="Ex: Volume Russo (Maria)" class="dark-input w-full p-3 border rounded-lg">
+            </div>
+            <div class="mb-4">
+                <label for="finance-entry-amount" class="block text-sm font-medium text-gray-300 mb-1">Valor (R$)</label>
+                <input type="number" id="finance-entry-amount" placeholder="45.00" class="dark-input w-full p-3 border rounded-lg">
+            </div>
+            <div class="mb-6">
+                <label for="finance-entry-date" class="block text-sm font-medium text-gray-300 mb-1">Data</label>
+                <input type="date" id="finance-entry-date" class="dark-input w-full p-3 border rounded-lg">
+            </div>
+            <div class="flex justify-end space-x-3">
+                <button id="cancel-finance-entry" class="bg-gray-700 text-gray-200 font-medium py-2 px-5 rounded-lg hover:bg-gray-600">
+                    Cancelar
+                </button>
+                <button id="save-finance-entry" class="grad-green text-white font-bold py-2 px-5 rounded-lg shadow-md hover:opacity-90">
+                    Salvar
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="add-stock-modal" class="modal fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center p-4 opacity-0 pointer-events-none z-50">
+        <div class="modal-content card-bg w-full max-w-md p-6 rounded-2xl shadow-xl transform scale-95 transition-all">
+            <h3 class="text-2xl font-bold mb-6 text-white">Adicionar Produto</h3>
+            <div class="mb-4">
+                <label for="new-stock-name" class="block text-sm font-medium text-gray-300 mb-1">Nome do Produto</label>
+                <input type="text" id="new-stock-name" placeholder="Ex: Cola Premium (Preta)" class="dark-input w-full p-3 border rounded-lg">
+            </div>
+            <div class="mb-6">
+                <label for="new-stock-qty" class="block text-sm font-medium text-gray-300 mb-1">Quantidade Inicial</label>
+                <input type="number" id="new-stock-qty" placeholder="1" class="dark-input w-full p-3 border rounded-lg" min="0" value="1">
+            </div>
+            <div class="flex justify-end space-x-3">
+                <button id="cancel-add-stock" class="bg-gray-700 text-gray-200 font-medium py-2 px-5 rounded-lg hover:bg-gray-600">
+                    Cancelar
+                </button>
+                <button id="save-new-stock" class="grad-pink text-white font-bold py-2 px-5 rounded-lg shadow-md hover:opacity-90">
+                    Salvar Produto
+                </button>
+            </div>
+        </div>
+    </div>
+
+
+    <div id="confirm-modal" class="modal fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center p-4 opacity-0 pointer-events-none z-50">
+        <div class="modal-content card-bg w-full max-w-sm p-6 rounded-2xl shadow-xl transform scale-95 transition-all">
+            <h3 id="confirm-modal-title" class="text-xl font-bold mb-4 text-white">Confirmar Ação</h3>
+            <p id="confirm-modal-text" class="text-gray-300 mb-6">Tem certeza que deseja continuar?</p>
+            <div class="flex justify-end space-x-3">
+                <button id="confirm-modal-cancel" class="bg-gray-700 text-gray-200 font-medium py-2 px-5 rounded-lg hover:bg-gray-600">
+                    Cancelar
+                </button>
+                <button id="confirm-modal-ok" class="bg-red-700 text-white font-bold py-2 px-5 rounded-lg shadow-md hover:bg-red-600">
+                    Confirmar
+                </button>
+            </div>
+        </div>
+    </div>
+
+</body>
+</html>
